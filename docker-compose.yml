@@ -1,0 +1,114 @@
+x-backend-env: &backend-env
+  PORT: 3000
+  HOST: 0.0.0.0
+  CASSANDRA_HOST: cassandra
+  CASSANDRA_PORT: 9042
+  CASSANDRA_KEYSPACE: smartsense
+
+services:
+  cassandra:
+    image: cassandra:5.0
+    restart: unless-stopped
+    environment:
+      CASSANDRA_CLUSTER_NAME: smartsense-cluster
+      CASSANDRA_DC: dc1
+      CASSANDRA_RACK: rack1
+      CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+    volumes:
+      - cassandra-data:/var/lib/cassandra
+
+  cassandra-init:
+    image: cassandra:5.0
+    depends_on:
+      - cassandra
+    volumes:
+      - ./init:/init:ro
+    command:
+      - /bin/sh
+      - -c
+      - |
+        until cqlsh cassandra 9042 -e "DESCRIBE KEYSPACES" >/dev/null 2>&1; do
+          echo "Waiting for Cassandra to accept CQL connections..."
+          sleep 5
+        done
+        cqlsh cassandra 9042 -f /init/schema.cql
+
+  backend-dev:
+    profiles: ["dev"]
+    build:
+      context: ./backend
+      target: deps
+    working_dir: /app
+    command: npm run start:dev
+    environment:
+      <<: *backend-env
+      NODE_ENV: development
+      CHOKIDAR_USEPOLLING: "true"
+    depends_on:
+      cassandra-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./backend:/app
+      - backend-node_modules:/app/node_modules
+    expose:
+      - "3000"
+
+  frontend-dev:
+    profiles: ["dev"]
+    build:
+      context: ./frontend
+      target: deps
+    working_dir: /app
+    command: npm run dev -- --hostname 0.0.0.0 --port 4000
+    environment:
+      PORT: 4000
+      HOSTNAME: 0.0.0.0
+      BACKEND_INTERNAL_URL: http://backend-dev:3000
+      SMARTSENSE_API_BASE_URL: http://backend-dev:3000
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+    depends_on:
+      - backend-dev
+    volumes:
+      - ./frontend:/app
+      - frontend-node_modules:/app/node_modules
+      - frontend-next:/app/.next
+    ports:
+      - "4000:4000"
+
+  backend-prod:
+    profiles: ["prod"]
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      NODE_ENV: production
+    depends_on:
+      cassandra-init:
+        condition: service_completed_successfully
+    expose:
+      - "3000"
+
+  frontend-prod:
+    profiles: ["prod"]
+    build:
+      context: ./frontend
+      args:
+        BACKEND_INTERNAL_URL: http://backend-prod:3000
+    restart: unless-stopped
+    environment:
+      PORT: 4000
+      HOSTNAME: 0.0.0.0
+      BACKEND_INTERNAL_URL: http://backend-prod:3000
+      SMARTSENSE_API_BASE_URL: http://backend-prod:3000
+    depends_on:
+      - backend-prod
+    ports:
+      - "4000:4000"
+
+volumes:
+  cassandra-data:
+  backend-node_modules:
+  frontend-node_modules:
+  frontend-next:
